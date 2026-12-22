@@ -691,15 +691,15 @@ elif page == "Season Records":
 
     st.header("📊 IPL Season Records")
 
-    st.subheader("Season-wise Team Wins")
+    # -------------------------------------------------
+    # 1. SEASON-WISE TEAM WINS
+    # -------------------------------------------------
+
+    st.subheader("🏆 Season-wise Team Wins")
 
     season_team_wins = (
-        matches.dropna(
-            subset=["winner", "season_year"]
-        )
-        .groupby(
-            ["season_year", "winner"]
-        )["match_id"]
+        matches.dropna(subset=["winner", "season_year"])
+        .groupby(["season_year", "winner"])["match_id"]
         .nunique()
         .reset_index(name="Wins")
     )
@@ -709,42 +709,187 @@ elif page == "Season Records":
         x="season_year",
         y="winner",
         z="Wins",
-        title="Team Wins Heatmap",
+        title="IPL Team Wins Across Seasons",
         color_continuous_scale="Viridis"
     )
 
-    st.plotly_chart(
-        fig,
-        use_container_width=True
+    fig.update_layout(
+        xaxis_title="IPL Season",
+        yaxis_title="Team",
+        height=550
     )
 
-    st.subheader(
-        "Orange Cap - Top Run Scorers by Season"
-    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.divider()
+
+    # -------------------------------------------------
+    # 2. ORANGE CAP - TOP RUN SCORER EACH SEASON
+    # -------------------------------------------------
+
+    st.subheader("🧢 Orange Cap - Season-wise Top Run Scorers")
 
     orange_cap = (
-        deliveries.groupby(
-            ["season", "striker"]
-        )["runs_off_bat"]
+        deliveries.dropna(subset=["season", "striker"])
+        .groupby(["season", "striker"])["runs_off_bat"]
         .sum()
         .reset_index(name="Runs")
     )
 
-    orange_cap = (
-        orange_cap.sort_values(
-            "Runs",
-            ascending=False
-        )
-        .groupby("season")
-        .head(1)
-        .sort_values("season")
+    # Keep the highest run scorer(s) in each season.
+    # If two players are tied, both are displayed.
+    orange_cap_max = orange_cap.groupby("season")["Runs"].transform("max")
+    orange_cap = orange_cap[orange_cap["Runs"] == orange_cap_max].copy()
+
+    orange_cap["season_year"] = pd.to_numeric(
+        orange_cap["season"].astype(str).str.extract(r"(\d{4})")[0],
+        errors="coerce"
     )
 
+    orange_cap = (
+        orange_cap.sort_values(["season_year", "Runs"], ascending=[True, False])
+        .rename(columns={"striker": "Player", "season": "Season"})
+        .reset_index(drop=True)
+    )
+
+    st.markdown("### 🏅 Orange Cap Winners")
+
     st.dataframe(
-        orange_cap.rename(
-            columns={"striker": "Player"}
-        ),
-        use_container_width=True
+        orange_cap[["Season", "Player", "Runs"]],
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.markdown("### 📈 Orange Cap - Runs Comparison")
+
+    orange_fig = px.bar(
+        orange_cap,
+        x="Season",
+        y="Runs",
+        color="Runs",
+        text="Runs",
+        hover_data=["Player"],
+        title="Highest Run Scorer in Each IPL Season",
+        color_continuous_scale="Oranges"
+    )
+
+    orange_fig.update_traces(textposition="outside")
+    orange_fig.update_layout(
+        xaxis_title="IPL Season",
+        yaxis_title="Total Runs",
+        height=500,
+        showlegend=False
+    )
+
+    st.plotly_chart(orange_fig, use_container_width=True)
+
+    # -------------------------------------------------
+    # 3. PURPLE CAP - TOP WICKET TAKER EACH SEASON
+    # -------------------------------------------------
+
+    st.divider()
+    st.subheader("🟣 Purple Cap - Season-wise Top Wicket Takers")
+
+    bowler_deliveries = deliveries.dropna(
+        subset=["season", "bowler", "player_dismissed"]
+    ).copy()
+
+    # Exclude dismissals that are not credited to the bowler.
+    non_bowler_dismissals = [
+        "run out",
+        "retired hurt",
+        "obstructing the field",
+        "retired out"
+    ]
+
+    bowler_deliveries["wicket_type_clean"] = (
+        bowler_deliveries["wicket_type"].astype(str).str.strip().str.lower()
+    )
+
+    bowler_deliveries = bowler_deliveries[
+        ~bowler_deliveries["wicket_type_clean"].isin(non_bowler_dismissals)
+    ]
+
+    purple_cap = (
+        bowler_deliveries.groupby(["season", "bowler"])
+        .size()
+        .reset_index(name="Wickets")
+    )
+
+    if not purple_cap.empty:
+        purple_cap_max = purple_cap.groupby("season")["Wickets"].transform("max")
+        purple_cap = purple_cap[purple_cap["Wickets"] == purple_cap_max].copy()
+
+        purple_cap["season_year"] = pd.to_numeric(
+            purple_cap["season"].astype(str).str.extract(r"(\d{4})")[0],
+            errors="coerce"
+        )
+
+        purple_cap = (
+            purple_cap.sort_values(["season_year", "Wickets"], ascending=[True, False])
+            .rename(columns={"bowler": "Player", "season": "Season"})
+            .reset_index(drop=True)
+        )
+
+        st.markdown("### 🏅 Purple Cap Winners")
+        st.dataframe(
+            purple_cap[["Season", "Player", "Wickets"]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.markdown("### 📊 Purple Cap - Wickets Comparison")
+        purple_fig = px.bar(
+            purple_cap,
+            x="Season",
+            y="Wickets",
+            color="Wickets",
+            text="Wickets",
+            hover_data=["Player"],
+            title="Highest Wicket Taker in Each IPL Season",
+            color_continuous_scale="Purples"
+        )
+
+        purple_fig.update_traces(textposition="outside")
+        purple_fig.update_layout(
+            xaxis_title="IPL Season",
+            yaxis_title="Wickets",
+            height=500,
+            showlegend=False
+        )
+        st.plotly_chart(purple_fig, use_container_width=True)
+    else:
+        st.info("No wicket records are available for Purple Cap analysis.")
+
+    # -------------------------------------------------
+    # 4. OVERALL TOP RUN SCORER IN THE DATASET
+    # -------------------------------------------------
+
+    st.divider()
+    st.subheader("⭐ Highest Run Scorer Across All Seasons")
+
+    overall_top_scorer = (
+        deliveries.dropna(subset=["striker"])
+        .groupby("striker")["runs_off_bat"]
+        .sum()
+        .reset_index(name="Total Runs")
+        .sort_values("Total Runs", ascending=False)
+    )
+
+    if not overall_top_scorer.empty:
+        top_player = overall_top_scorer.iloc[0]["striker"]
+        top_runs = int(overall_top_scorer.iloc[0]["Total Runs"])
+
+        metric_col1, metric_col2 = st.columns(2)
+        metric_col1.metric("Top Run Scorer", top_player)
+        metric_col2.metric("Career Runs in Dataset", f"{top_runs:,}")
+
+    st.caption(
+        "Note: Orange Cap and Purple Cap leaders are calculated from the "
+        "available ball-by-ball dataset. These are data-derived leaders, "
+        "not independently verified official award records. Purple Cap "
+        "counts exclude run outs, retired hurt, obstructing the field, "
+        "and retired out dismissals."
     )
 
 
