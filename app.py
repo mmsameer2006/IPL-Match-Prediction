@@ -1,0 +1,486 @@
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import joblib
+from pathlib import Path
+
+# ---------------- PAGE CONFIG ----------------
+st.set_page_config(
+    page_title="IPL Cricket Analytics",
+    page_icon="🏏",
+    layout="wide"
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+
+MATCH_PATH = BASE_DIR / "Cleaned_Dataset" / "matches_cleaned.csv"
+DELIVERY_PATH = BASE_DIR / "Cleaned_Dataset" / "deliveries_cleaned.csv"
+
+MODEL_PATH = BASE_DIR / "models" / "ipl_random_forest.pkl"
+ENCODER_PATH = BASE_DIR / "models" / "feature_encoders.pkl"
+TARGET_PATH = BASE_DIR / "models" / "target_encoder.pkl"
+
+
+# ---------------- CUSTOM DASHBOARD DESIGN ----------------
+
+st.markdown("""
+<style>
+
+.stApp {
+    background-color: #0b1120;
+    color: #ffffff;
+}
+
+[data-testid="stSidebar"] {
+    background-color: #111827;
+}
+
+h1, h2, h3 {
+    color: #f8fafc;
+    font-weight: 700;
+}
+
+div[data-testid="stMetric"] {
+    background-color: #172033;
+    border: 1px solid #263449;
+    padding: 20px;
+    border-radius: 12px;
+}
+
+div[data-testid="stMetricValue"] {
+    color: #38bdf8;
+}
+
+.stButton button {
+    background-color: #2563eb;
+    color: white;
+    border-radius: 8px;
+    border: none;
+    font-weight: bold;
+    padding: 10px 20px;
+}
+
+.stButton button:hover {
+    background-color: #1d4ed8;
+    color: white;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+
+# ---------------- LOAD DATA ----------------
+@st.cache_data
+def load_data():
+    matches = pd.read_csv(MATCH_PATH)
+    deliveries = pd.read_csv(DELIVERY_PATH)
+
+    matches["season_year"] = (
+        matches["season"].astype(str).str.extract(r"(\d{4})")[0]
+    )
+    matches["season_year"] = pd.to_numeric(
+        matches["season_year"], errors="coerce"
+    )
+
+    deliveries["total_runs"] = (
+        deliveries["runs_off_bat"].fillna(0)
+        + deliveries["extras"].fillna(0)
+    )
+
+    return matches, deliveries
+
+
+@st.cache_resource
+def load_model():
+    model = joblib.load(MODEL_PATH)
+    encoders = joblib.load(ENCODER_PATH)
+    target_encoder = joblib.load(TARGET_PATH)
+    return model, encoders, target_encoder
+
+
+matches, deliveries = load_data()
+
+
+# ---------------- SIDEBAR ----------------
+st.sidebar.title("🏏 IPL Analytics")
+st.sidebar.caption("Cricket Analysis & Prediction")
+
+page = st.sidebar.radio(
+    "Choose Dashboard",
+    [
+        "Overview",
+        "Match Predictor",
+        "Team Analysis",
+        "Player Analysis",
+        "Season Records",
+        "Data Explorer"
+    ]
+)
+
+st.title("🏏 IPL Cricket Analytics Dashboard")
+st.caption("Explore IPL history, team performance and match predictions.")
+
+
+# ---------------- OVERVIEW ----------------
+if page == "Overview":
+
+    st.header("IPL Overview")
+
+    total_matches = matches["match_id"].nunique()
+    total_deliveries = len(deliveries)
+    total_teams = pd.concat([
+        matches["team1"], matches["team2"]
+    ]).nunique()
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("Total Matches", f"{total_matches:,}")
+    col2.metric("Total Deliveries", f"{total_deliveries:,}")
+    col3.metric("Total Teams", total_teams)
+
+    st.subheader("Team Wins")
+
+    wins = matches["winner"].dropna().value_counts().reset_index()
+    wins.columns = ["Team", "Wins"]
+
+    fig = px.bar(
+        wins,
+        x="Team",
+        y="Wins",
+        color="Wins",
+        title="Total Wins by Team"
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Matches by Season")
+
+    season_matches = (
+        matches.dropna(subset=["season_year"])
+        .groupby("season_year")["match_id"]
+        .nunique()
+        .reset_index(name="Matches")
+    )
+
+    fig = px.line(
+        season_matches,
+        x="season_year",
+        y="Matches",
+        markers=True,
+        title="IPL Matches Across Seasons"
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# ---------------- MATCH PREDICTOR ----------------
+elif page == "Match Predictor":
+
+    st.header("🔮 IPL Match Winner Prediction")
+    st.info("Enter match details to get the model's prediction.")
+
+    model, encoders, target_encoder = load_model()
+
+    teams = sorted(
+        set(matches["team1"].dropna())
+        | set(matches["team2"].dropna())
+    )
+
+    venues = sorted(matches["venue"].dropna().unique())
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        season_year = st.number_input(
+            "Season Year", min_value=2008,
+            max_value=2035, value=2027
+        )
+
+        team1 = st.selectbox("Team 1", teams)
+
+        available_teams = [t for t in teams if t != team1]
+        team2 = st.selectbox("Team 2", available_teams)
+
+        venue = st.selectbox("Venue", venues)
+
+    with col2:
+        toss_winner = st.selectbox(
+            "Toss Winner", [team1, team2]
+        )
+
+        toss_decision = st.selectbox(
+            "Toss Decision", ["bat", "field"]
+        )
+
+    if st.button("Predict Match Winner", type="primary"):
+
+        try:
+            new_match = pd.DataFrame({
+                "season_year": [season_year],
+                "team1": [team1],
+                "team2": [team2],
+                "venue": [venue],
+                "toss_winner": [toss_winner],
+                "toss_decision": [toss_decision]
+            })
+
+            categorical_columns = [
+                "team1", "team2", "venue",
+                "toss_winner", "toss_decision"
+            ]
+
+            for col in categorical_columns:
+                new_match[col] = encoders[col].transform(
+                    new_match[col].astype(str)
+                )
+
+            if hasattr(model, "feature_names_in_"):
+                feature_columns = list(model.feature_names_in_)
+            else:
+                feature_columns = [
+                    "season_year", "team1", "team2",
+                    "venue", "toss_winner", "toss_decision"
+                ]
+
+            new_match = new_match[feature_columns]
+
+            prediction = model.predict(new_match)[0]
+            predicted_team = target_encoder.inverse_transform(
+                [prediction]
+            )[0]
+
+            st.success(f"Predicted Winner: {predicted_team}")
+
+            if hasattr(model, "predict_proba"):
+                probabilities = model.predict_proba(new_match)[0]
+
+                scores = pd.DataFrame({
+                    "Team": target_encoder.inverse_transform(
+                        model.classes_
+                    ),
+                    "Model Score": probabilities * 100
+                }).sort_values(
+                    "Model Score", ascending=False
+                )
+
+                st.subheader("All Team Prediction Scores")
+
+                fig = px.bar(
+                    scores,
+                    x="Model Score",
+                    y="Team",
+                    orientation="h",
+                    color="Model Score",
+                    title="Model Scores for Possible Winners"
+                )
+
+                st.plotly_chart(
+                    fig, use_container_width=True
+                )
+
+                st.caption(
+                    "These are model scores, not guaranteed or "
+                    "calibrated real-world winning probabilities."
+                )
+
+        except Exception as e:
+            st.error(f"Prediction error: {e}")
+            st.warning(
+                "Check whether the selected teams and venue "
+                "exist in the model's training encoders."
+            )
+
+
+# ---------------- TEAM ANALYSIS ----------------
+elif page == "Team Analysis":
+
+    st.header("🏆 Team Performance Analysis")
+
+    teams = sorted(
+        set(matches["team1"].dropna())
+        | set(matches["team2"].dropna())
+    )
+
+    selected_team = st.selectbox("Select Team", teams)
+
+    team_matches = matches[
+        (matches["team1"] == selected_team)
+        | (matches["team2"] == selected_team)
+    ]
+
+    wins = team_matches[
+        team_matches["winner"] == selected_team
+    ].shape[0]
+
+    total = team_matches["match_id"].nunique()
+    win_rate = (wins / total * 100) if total else 0
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Matches Played", total)
+    c2.metric("Matches Won", wins)
+    c3.metric("Win Rate", f"{win_rate:.2f}%")
+
+    season_wins = (
+        team_matches[team_matches["winner"] == selected_team]
+        .groupby("season_year")["match_id"]
+        .nunique()
+        .reset_index(name="Wins")
+    )
+
+    fig = px.bar(
+        season_wins,
+        x="season_year",
+        y="Wins",
+        title=f"{selected_team} - Season-wise Wins"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# ---------------- PLAYER ANALYSIS ----------------
+elif page == "Player Analysis":
+
+    st.header("⭐ Player Performance Analysis")
+
+    batter_stats = (
+        deliveries.groupby("striker")
+        .agg(
+            Runs=("runs_off_bat", "sum"),
+            Fours=("runs_off_bat", lambda x: (x == 4).sum()),
+            Sixes=("runs_off_bat", lambda x: (x == 6).sum())
+        )
+        .reset_index()
+        .rename(columns={"striker": "Player"})
+        .sort_values("Runs", ascending=False)
+    )
+
+    st.subheader("Top 10 Run Scorers")
+
+    top_batters = batter_stats.head(10)
+
+    fig = px.bar(
+        top_batters,
+        x="Runs",
+        y="Player",
+        orientation="h",
+        color="Runs",
+        title="Top 10 IPL Batters"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Top 10 Wicket Takers")
+
+    dismissed = deliveries.dropna(subset=["player_dismissed"])
+
+    bowler_wickets = (
+        dismissed[
+            ~dismissed["wicket_type"].isin(
+                ["run out", "retired hurt", "obstructing the field"]
+            )
+        ]
+        .groupby("bowler")
+        .size()
+        .reset_index(name="Wickets")
+        .sort_values("Wickets", ascending=False)
+        .head(10)
+    )
+
+    fig = px.bar(
+        bowler_wickets,
+        x="Wickets",
+        y="bowler",
+        orientation="h",
+        color="Wickets",
+        title="Top 10 Bowlers"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Batter Statistics")
+    st.dataframe(batter_stats.head(20), use_container_width=True)
+
+
+# ---------------- SEASON RECORDS ----------------
+elif page == "Season Records":
+
+    st.header("📊 IPL Season Records")
+
+    st.subheader("Season-wise Team Wins")
+
+    season_team_wins = (
+        matches.dropna(subset=["winner", "season_year"])
+        .groupby(["season_year", "winner"])["match_id"]
+        .nunique()
+        .reset_index(name="Wins")
+    )
+
+    fig = px.density_heatmap(
+        season_team_wins,
+        x="season_year",
+        y="winner",
+        z="Wins",
+        title="Team Wins Heatmap",
+        color_continuous_scale="Viridis"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Orange Cap - Top Run Scorers by Season")
+
+    orange_cap = (
+        deliveries.groupby(["season", "striker"])
+        ["runs_off_bat"].sum()
+        .reset_index(name="Runs")
+    )
+
+    orange_cap = (
+        orange_cap.sort_values("Runs", ascending=False)
+        .groupby("season")
+        .head(1)
+        .sort_values("season")
+    )
+
+    st.dataframe(
+        orange_cap.rename(columns={"striker": "Player"}),
+        use_container_width=True
+    )
+
+
+# ---------------- DATA EXPLORER ----------------
+elif page == "Data Explorer":
+
+    st.header("📁 IPL Dataset Explorer")
+
+    dataset_choice = st.radio(
+        "Choose Dataset",
+        ["Matches", "Deliveries"],
+        horizontal=True
+    )
+
+    if dataset_choice == "Matches":
+        selected_data = matches
+    else:
+        selected_data = deliveries
+
+    st.write("Dataset Shape:", selected_data.shape)
+
+    st.dataframe(
+        selected_data.head(100),
+        use_container_width=True
+    )
+
+    csv = selected_data.to_csv(index=False).encode("utf-8")
+
+    st.download_button(
+        "Download Dataset CSV",
+        data=csv,
+        file_name=f"ipl_{dataset_choice.lower()}.csv",
+        mime="text/csv"
+    )
+
+
+# ---------------- FOOTER ----------------
+st.divider()
+st.caption("IPL Cricket Analytics & Prediction | Data Science Project")
